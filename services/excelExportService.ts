@@ -3,6 +3,116 @@ import { StudentOverview } from './firebase';
 
 const getCalculatedInternalAssessment = (student: StudentOverview, courseId: string, catalogCourse?: Course): CourseInternalAssessment => {
   const existing: Partial<CourseInternalAssessment> = student.internalAssessments?.[courseId] || {};
+
+  if (courseId === 'python-programming') {
+    const challengeScale25 = (completed: number, available: number): number => {
+      if (available <= 0 || completed <= 0) return 0;
+      const ratio = completed / available;
+      if (ratio >= 1) return 25;
+
+      if (available >= 13) {
+        if (completed >= 11) return 22;
+        if (completed >= 6) return 20;
+        if (completed >= 4) return 15;
+        if (completed >= 2) return 10;
+        return 7;
+      }
+
+      if (available === 10) {
+        if (completed >= 9) return 22;
+        if (completed >= 5) return 20;
+        if (completed >= 4) return 15;
+        if (completed >= 2) return 10;
+        return 7;
+      }
+
+      if (completed >= 6) return 22;
+      if (completed >= 4) return 20;
+      if (completed >= 2) return 10;
+      return 7;
+    };
+
+    const findPythonUnitModule = (unitNumber: 'III' | 'IV' | 'V', fallbackId: string) =>
+      catalogCourse?.modules?.find(module => module.id === fallbackId) ||
+      catalogCourse?.modules?.find(module => new RegExp(`\\bUNIT\\s+${unitNumber}\\b`, 'i').test(module.title));
+
+    const unit3Problems = (findPythonUnitModule('III', 'py-mod3')?.lessons || [])
+      .filter(lesson => lesson.type === 'problem');
+    const unit4Problems = (findPythonUnitModule('IV', 'py-mod4')?.lessons || [])
+      .filter(lesson => lesson.type === 'problem');
+    const unit5Problems = (findPythonUnitModule('V', 'py-mod5')?.lessons || [])
+      .filter(lesson => lesson.type === 'problem');
+    const acceptedSubmissions = (student.submissions || []).filter(submission =>
+      submission.courseId === courseId && submission.status === 'ACCEPTED' && !submission.isPractice
+    );
+    const completedProblemIds = new Set(student.completedLessonIds || []);
+    const countCompleted = (problems: typeof unit3Problems) => problems.filter(problem => completedProblemIds.has(problem.id)).length;
+
+    const unit3To13Score = challengeScale25(countCompleted(unit3Problems), 13);
+    const unit4To7Score = challengeScale25(countCompleted(unit4Problems), 7);
+    const unit5To7Score = challengeScale25(countCompleted(unit5Problems), 7);
+
+    const attemptCount = (student.submissions || []).filter(submission =>
+      submission.courseId === courseId && !submission.isPractice
+    ).length;
+    const accuracyScore = attemptCount === 0 ? 0
+      : attemptCount <= 10 ? 15
+      : attemptCount <= 20 ? 13
+      : attemptCount <= 30 ? 12
+      : attemptCount <= 40 ? 10
+      : attemptCount <= 50 ? 8
+      : 7;
+
+    const parseExecutionSeconds = (value?: string): number | null => {
+      if (!value) return null;
+      const match = value.match(/[0-9]+(?:\.[0-9]+)?/);
+      if (!match) return null;
+      const parsed = Number(match[0]);
+      return value.toLowerCase().includes('ms') ? parsed / 1000 : parsed;
+    };
+    const executionTimes = acceptedSubmissions
+      .map(submission => parseExecutionSeconds(submission.executionTime))
+      .filter((value): value is number => value !== null);
+    const fastestExecutionTime = executionTimes.length > 0 ? Math.min(...executionTimes) : null;
+    const executionTimeScore = fastestExecutionTime === null ? 0
+      : fastestExecutionTime <= 10 ? 5
+      : fastestExecutionTime <= 20 ? 5
+      : fastestExecutionTime <= 30 ? 3
+      : fastestExecutionTime <= 40 ? 3
+      : fastestExecutionTime <= 50 ? 2
+      : 1;
+
+    const deadlineScore = 5;
+    const totalInternalMarks = Math.max(0, Math.min(100,
+      unit3To13Score + unit4To7Score + unit5To7Score + accuracyScore + executionTimeScore + deadlineScore
+    ));
+
+    return {
+      learningScore: unit3To13Score,
+      efficiencyScore: accuracyScore,
+      deadlinePenaltyPercent: 0,
+      codingTest1Enabled: false,
+      codingTest1Marks: 0,
+      codingTest2Enabled: false,
+      codingTest2Marks: 0,
+      totalInternalMarks,
+      pythonRubric: {
+        unit3To13Score,
+        unit4To7Score,
+        unit5To7Score,
+        accuracyScore,
+        executionTimeScore,
+        deadlineScore,
+        unit3Solved: countCompleted(unit3Problems),
+        unit3Available: unit3Problems.length,
+        unit4Solved: countCompleted(unit4Problems),
+        unit4Available: unit4Problems.length,
+        unit5Solved: countCompleted(unit5Problems),
+        unit5Available: unit5Problems.length
+      }
+    };
+  }
+
   const courseModules = catalogCourse?.modules || [];
   const totalLessons = courseModules.reduce((sum, module) => sum + (module.lessons?.length || 0), 0);
   const completedLessons = courseModules.reduce((sum, module) => {
@@ -413,63 +523,50 @@ export const exportStudentsToExcel = (
 
   if (includeInternalMarks) {
     // ==========================================
-    // WORKSHEET 3: Internal Assessment Summary
+    // WORKSHEET 3: Python Internal Rubrics in the uploaded template format
     // ==========================================
     xml += `
- <Worksheet ss:Name="Internal Assessment Summary">
+ <Worksheet ss:Name="Python Internal Rubrics">
   <Table ss:DefaultRowHeight="20">
-   <Column ss:Width="160"/>
-   <Column ss:Width="200"/>
-   <Column ss:Width="220"/>
-   <Column ss:Width="140"/>
-   <Column ss:Width="120"/>
-   <Column ss:Width="120"/>
-   <Column ss:Width="120"/>
-   <Column ss:Width="120"/>
-   <Column ss:Width="120"/>
-   <Column ss:Width="120"/>
-   <Column ss:Width="120"/>
+   <Column ss:Width="120"/><Column ss:Width="180"/><Column ss:Width="170"/><Column ss:Width="100"/><Column ss:Width="170"/><Column ss:Width="100"/><Column ss:Width="170"/><Column ss:Width="100"/><Column ss:Width="120"/><Column ss:Width="120"/><Column ss:Width="140"/><Column ss:Width="130"/>
 
-   <Row ss:Height="28">
-    <Cell ss:MergeAcross="10" ss:StyleID="TitleStyle">
-     <Data ss:Type="String">Student Internal Marks by Course</Data>
-    </Cell>
-   </Row>
    <Row ss:Height="25">
-    <Cell ss:StyleID="HeaderStyle"><Data ss:Type="String">Student Name</Data></Cell>
-    <Cell ss:StyleID="HeaderStyle"><Data ss:Type="String">Email</Data></Cell>
-    <Cell ss:StyleID="HeaderStyle"><Data ss:Type="String">Course</Data></Cell>
-    <Cell ss:StyleID="HeaderStyle"><Data ss:Type="String">Learning (50)</Data></Cell>
-    <Cell ss:StyleID="HeaderStyle"><Data ss:Type="String">Efficiency (50)</Data></Cell>
-    <Cell ss:StyleID="HeaderStyle"><Data ss:Type="String">Deadline Penalty</Data></Cell>
-    <Cell ss:StyleID="HeaderStyle"><Data ss:Type="String">Coding Test 1</Data></Cell>
-    <Cell ss:StyleID="HeaderStyle"><Data ss:Type="String">Coding Test 2</Data></Cell>
-    <Cell ss:StyleID="HeaderStyle"><Data ss:Type="String">Total Internal Marks</Data></Cell>
-    <Cell ss:StyleID="HeaderStyle"><Data ss:Type="String">Override Applied</Data></Cell>
-    <Cell ss:StyleID="HeaderStyle"><Data ss:Type="String">Course Status</Data></Cell>
+    <Cell ss:StyleID="HeaderStyle"><Data ss:Type="String">REGNO</Data></Cell>
+    <Cell ss:StyleID="HeaderStyle"><Data ss:Type="String">NAME</Data></Cell>
+    <Cell ss:StyleID="HeaderStyle"><Data ss:Type="String">UNIT 3 - NUMBER OF CHALLENGES SOLVED</Data></Cell>
+    <Cell ss:StyleID="HeaderStyle"><Data ss:Type="String">UNIT 3 MARKS(25)</Data></Cell>
+    <Cell ss:StyleID="HeaderStyle"><Data ss:Type="String">UNIT 4 - NUMBER OF CHALLENGES SOLVED</Data></Cell>
+    <Cell ss:StyleID="HeaderStyle"><Data ss:Type="String">UNIT 4 MARKS(25)</Data></Cell>
+    <Cell ss:StyleID="HeaderStyle"><Data ss:Type="String">UNIT 5 - NUMBER OF CHALLENGES SOLVED</Data></Cell>
+    <Cell ss:StyleID="HeaderStyle"><Data ss:Type="String">UNIT 5 MARKS(25)</Data></Cell>
+    <Cell ss:StyleID="HeaderStyle"><Data ss:Type="String">DEADLINE(5)</Data></Cell>
+    <Cell ss:StyleID="HeaderStyle"><Data ss:Type="String">ACCURACY(15)</Data></Cell>
+    <Cell ss:StyleID="HeaderStyle"><Data ss:Type="String">EXECUTION TIME(5)</Data></Cell>
+    <Cell ss:StyleID="HeaderStyle"><Data ss:Type="String">TOTAL MARKS(100)</Data></Cell>
    </Row>
 `;
 
   students.forEach(s => {
     const enrolled = getStudentCourses(s);
     enrolled.forEach(cp => {
+      if (cp.courseId !== 'python-programming') return;
       const course = catalogCourses.find(item => item.id === cp.courseId);
       const assessment = getCalculatedInternalAssessment(s, cp.courseId, course);
-      const hasManualOverride = Object.keys(s.moduleDeadlineOverrides?.[cp.courseId] || {}).length > 0;
-      const status = assessment.deadlinePenaltyPercent > 0 && !hasManualOverride ? 'Deadline Crossed' : (hasManualOverride ? 'Extended' : 'On Track');
+      const rubric = assessment.pythonRubric;
       xml += `
    <Row ss:Height="20">
+    <Cell ss:StyleID="DataCell"><Data ss:Type="String">${escapeXml(s.regNo)}</Data></Cell>
     <Cell ss:StyleID="DataCell"><Data ss:Type="String">${escapeXml(s.displayName)}</Data></Cell>
-    <Cell ss:StyleID="DataCell"><Data ss:Type="String">${escapeXml(s.email)}</Data></Cell>
-    <Cell ss:StyleID="DataCell"><Data ss:Type="String">${escapeXml(cp.courseTitle)}</Data></Cell>
-    <Cell ss:StyleID="DataCellCenter"><Data ss:Type="Number">${assessment.learningScore}</Data></Cell>
-    <Cell ss:StyleID="DataCellCenter"><Data ss:Type="Number">${assessment.efficiencyScore}</Data></Cell>
-    <Cell ss:StyleID="DataCellCenter"><Data ss:Type="Number">${assessment.deadlinePenaltyPercent}</Data></Cell>
-    <Cell ss:StyleID="DataCellCenter"><Data ss:Type="String">${assessment.codingTest1Enabled ? `${assessment.codingTest1Marks}/25` : 'Off'}</Data></Cell>
-    <Cell ss:StyleID="DataCellCenter"><Data ss:Type="String">${assessment.codingTest2Enabled ? `${assessment.codingTest2Marks}/25` : 'Off'}</Data></Cell>
+    <Cell ss:StyleID="DataCellCenter"><Data ss:Type="Number">${rubric?.unit3Solved || 0}</Data></Cell>
+    <Cell ss:StyleID="DataCellCenter"><Data ss:Type="Number">${rubric?.unit3To13Score || 0}</Data></Cell>
+    <Cell ss:StyleID="DataCellCenter"><Data ss:Type="Number">${rubric?.unit4Solved || 0}</Data></Cell>
+    <Cell ss:StyleID="DataCellCenter"><Data ss:Type="Number">${rubric?.unit4To7Score || 0}</Data></Cell>
+    <Cell ss:StyleID="DataCellCenter"><Data ss:Type="Number">${rubric?.unit5Solved || 0}</Data></Cell>
+    <Cell ss:StyleID="DataCellCenter"><Data ss:Type="Number">${rubric?.unit5To7Score || 0}</Data></Cell>
+    <Cell ss:StyleID="DataCellCenter"><Data ss:Type="Number">${rubric?.deadlineScore || 5}</Data></Cell>
+    <Cell ss:StyleID="DataCellCenter"><Data ss:Type="Number">${rubric?.accuracyScore || 0}</Data></Cell>
+    <Cell ss:StyleID="DataCellCenter"><Data ss:Type="Number">${rubric?.executionTimeScore || 0}</Data></Cell>
     <Cell ss:StyleID="BadgeBlue"><Data ss:Type="Number">${assessment.totalInternalMarks}</Data></Cell>
-    <Cell ss:StyleID="DataCellCenter"><Data ss:Type="String">${hasManualOverride ? 'Yes' : 'No'}</Data></Cell>
-    <Cell ss:StyleID="DataCellCenter"><Data ss:Type="String">${escapeXml(status)}</Data></Cell>
    </Row>`;
     });
   });
@@ -884,4 +981,65 @@ export const exportInstructorProgressToExcel = (
 </Workbook>`;
 
   downloadFile(xml, filename, 'application/vnd.ms-excel');
+};
+
+export const exportPythonRubricsToExcel = (
+  students: StudentOverview[],
+  catalogCourses: Course[],
+  filename: string = `Python_Internal_Rubrics_${new Date().toISOString().split('T')[0]}.xlsx`
+): Promise<void> => {
+  const pythonCourse = catalogCourses.find(course => course.id === 'python-programming');
+  if (!pythonCourse) return Promise.resolve();
+
+  const rows = students.flatMap(student => {
+    if (!(student.enrolledCourses || []).some(course => course.courseId === 'python-programming')) return [];
+    const assessment = getCalculatedInternalAssessment(student, 'python-programming', pythonCourse);
+    const rubric = assessment.pythonRubric;
+    return [{
+      regNo: student.regNo || '', name: student.displayName || '',
+      department: student.dept || '', section: student.section || '',
+      instructorNames: (student.assignedInstructors || []).map(instructor => instructor.name || ''),
+      unit3Solved: rubric?.unit3Solved || 0, unit3Marks: rubric?.unit3To13Score || 0,
+      unit4Solved: rubric?.unit4Solved || 0, unit4Marks: rubric?.unit4To7Score || 0,
+      unit5Solved: rubric?.unit5Solved || 0, unit5Marks: rubric?.unit5To7Score || 0,
+      deadline: rubric?.deadlineScore || 5, accuracy: rubric?.accuracyScore || 0,
+      executionTime: rubric?.executionTimeScore || 0, total: assessment.totalInternalMarks
+    }];
+  });
+
+  const formatHeaderValue = (values: string[]) =>
+    [...new Set(values.map(value => value.trim()).filter(Boolean))].join(', ') || 'Not specified';
+  const metadataRows = [
+    ['Department', formatHeaderValue(rows.map(row => row.department))],
+    ['Section', formatHeaderValue(rows.map(row => row.section))],
+    ['Instructor', formatHeaderValue(rows.flatMap(row => row.instructorNames))]
+  ];
+  const headers = [
+    'REGNO', 'NAME', 'UNIT 3 - NUMBER OF CHALLENGES SOLVED', 'UNIT 3 MARKS(25)',
+    'UNIT 4 - NUMBER OF CHALLENGES SOLVED', 'UNIT 4 MARKS(25)',
+    'UNIT 5 - NUMBER OF CHALLENGES SOLVED', 'UNIT 5 MARKS(25)',
+    'DEADLINE(5)', 'ACCURACY(15)', 'EXECUTION TIME(5)', 'TOTAL MARKS(100)'
+  ];
+  return import('xlsx').then(XLSX => {
+    const worksheet = XLSX.utils.aoa_to_sheet([
+    ...metadataRows,
+    [],
+    headers,
+    ...rows.map(row => [
+      row.regNo, row.name, row.unit3Solved, row.unit3Marks,
+      row.unit4Solved, row.unit4Marks, row.unit5Solved, row.unit5Marks,
+      row.deadline, row.accuracy, row.executionTime, row.total
+    ])
+    ]);
+    worksheet['!cols'] = [
+      { wch: 16 }, { wch: 24 }, { wch: 42 }, { wch: 18 },
+      { wch: 42 }, { wch: 18 }, { wch: 42 }, { wch: 18 },
+      { wch: 14 }, { wch: 16 }, { wch: 20 }, { wch: 20 }
+    ];
+
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, worksheet, 'Python Rubrics');
+    const xlsxFilename = `${filename.replace(/\.(?:xls|xlsx)$/i, '')}.xlsx`;
+    XLSX.writeFile(workbook, xlsxFilename);
+  });
 };

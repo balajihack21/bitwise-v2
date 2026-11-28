@@ -190,6 +190,20 @@ export interface CourseInternalAssessment {
   codingTest1Date?: string;
   codingTest2Date?: string;
   totalInternalMarks: number;
+  pythonRubric?: {
+    unit3To13Score: number;
+    unit4To7Score: number;
+    unit5To7Score: number;
+    accuracyScore: number;
+    executionTimeScore: number;
+    deadlineScore: number;
+    unit3Solved?: number;
+    unit3Available?: number;
+    unit4Solved?: number;
+    unit4Available?: number;
+    unit5Solved?: number;
+    unit5Available?: number;
+  };
 }
 
 export type ProctorStatus = 'CLEAN' | 'WARNING' | 'FLAGGED' | 'EXCUSED';

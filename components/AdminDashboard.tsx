@@ -30,7 +30,7 @@ import {
 } from '../services/firebase';
 import { parseSeedFile, SeedStudentRow } from '../services/seedParser';
 import { MOCK_COURSES } from '../constants';
-import { exportInstructorProgressToExcel, exportStudentsToExcel, exportStudentsToCsv } from '../services/excelExportService';
+import { exportInstructorProgressToExcel, exportStudentsToExcel, exportStudentsToCsv, exportPythonRubricsToExcel } from '../services/excelExportService';
 import { AdminProblemEditorModal } from './AdminProblemEditorModal';
 import { AdminInstructorManager } from './AdminInstructorManager';
 import { AssignCourseModal } from './AssignCourseModal';
@@ -765,6 +765,126 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   const computeInternalAssessment = (student: StudentOverview, courseId: string, course?: Course): CourseInternalAssessment => {
     const existing: Partial<CourseInternalAssessment> = student.internalAssessments?.[courseId] || {};
+
+    if (courseId === 'python-programming') {
+      const challengeScale25 = (completed: number, available: number): number => {
+        if (available <= 0 || completed <= 0) return 0;
+        const ratio = completed / available;
+        if (ratio >= 1) return 25;
+
+        if (available >= 13) {
+          if (completed >= 11) return 22;
+          if (completed >= 6) return 20;
+          if (completed >= 4) return 15;
+          if (completed >= 2) return 10;
+          return 7;
+        }
+
+        if (available === 10) {
+          if (completed >= 9) return 22;
+          if (completed >= 5) return 20;
+          if (completed >= 4) return 15;
+          if (completed >= 2) return 10;
+          return 7;
+        }
+
+        if (completed >= 6) return 22;
+        if (completed >= 4) return 20;
+        if (completed >= 2) return 10;
+        return 7;
+      };
+
+      const findPythonUnitModule = (unitNumber: 'III' | 'IV' | 'V', fallbackId: string) =>
+        course?.modules?.find(module => module.id === fallbackId) ||
+        course?.modules?.find(module => new RegExp(`\\bUNIT\\s+${unitNumber}\\b`, 'i').test(module.title));
+
+      const unit3Module = findPythonUnitModule('III', 'py-mod3');
+      const unit4Module = findPythonUnitModule('IV', 'py-mod4');
+      const unit5Module = findPythonUnitModule('V', 'py-mod5');
+      const unit3Problems = (unit3Module?.lessons || []).filter(lesson => lesson.type === 'problem');
+      const unit4Problems = (unit4Module?.lessons || []).filter(lesson => lesson.type === 'problem');
+      const unit5Problems = (unit5Module?.lessons || []).filter(lesson => lesson.type === 'problem');
+
+      const submissions = (student.submissions || []).filter(submission =>
+        submission.courseId === courseId &&
+        submission.status === 'ACCEPTED' &&
+        !submission.isPractice
+      );
+      const completedProblemIds = new Set(student.completedLessonIds || []);
+
+      const unit3To13Problems = unit3Problems;
+      const unit4To7Problems = unit4Problems;
+      const unit5To7Problems = unit5Problems;
+
+      const countCompleted = (problems: Lesson[]) => problems.filter(problem => completedProblemIds.has(problem.id)).length;
+      const unit3To13Score = challengeScale25(countCompleted(unit3To13Problems), 13);
+      const unit4To7Score = challengeScale25(countCompleted(unit4To7Problems), 7);
+      const unit5To7Score = challengeScale25(countCompleted(unit5To7Problems), 7);
+
+      const attemptCount = (student.submissions || []).filter(submission =>
+        submission.courseId === courseId && !submission.isPractice
+      ).length;
+      const accuracyScore = attemptCount === 0 ? 0
+        : attemptCount <= 10 ? 15
+        : attemptCount <= 20 ? 13
+        : attemptCount <= 30 ? 12
+        : attemptCount <= 40 ? 10
+        : attemptCount <= 50 ? 8
+        : 7;
+
+      const parseExecutionSeconds = (value?: string): number | null => {
+        if (!value) return null;
+        const match = value.match(/[0-9]+(?:\.[0-9]+)?/);
+        if (!match) return null;
+        const parsed = Number(match[0]);
+        if (!Number.isFinite(parsed)) return null;
+        return value.toLowerCase().includes('ms') ? parsed / 1000 : parsed;
+      };
+      const acceptedExecutionTimes = submissions
+        .map(submission => parseExecutionSeconds(submission.executionTime))
+        .filter((value): value is number => value !== null);
+      const fastestExecutionTime = acceptedExecutionTimes.length > 0
+        ? Math.min(...acceptedExecutionTimes)
+        : null;
+      const executionTimeScore = fastestExecutionTime === null ? 0
+        : fastestExecutionTime <= 10 ? 5
+        : fastestExecutionTime <= 20 ? 5
+        : fastestExecutionTime <= 30 ? 3
+        : fastestExecutionTime <= 40 ? 3
+        : fastestExecutionTime <= 50 ? 2
+        : 1;
+
+      const deadlineScore = 5;
+      const totalInternalMarks = Math.max(0, Math.min(100,
+        unit3To13Score + unit4To7Score + unit5To7Score + accuracyScore + executionTimeScore + deadlineScore
+      ));
+
+      return {
+        learningScore: unit3To13Score,
+        efficiencyScore: accuracyScore,
+        deadlinePenaltyPercent: 0,
+        codingTest1Enabled: false,
+        codingTest1Marks: 0,
+        codingTest2Enabled: false,
+        codingTest2Marks: 0,
+        totalInternalMarks,
+        pythonRubric: {
+          unit3To13Score,
+          unit4To7Score,
+          unit5To7Score,
+          accuracyScore,
+          executionTimeScore,
+          deadlineScore,
+          unit3Solved: countCompleted(unit3To13Problems),
+          unit3Available: unit3To13Problems.length,
+          unit4Solved: countCompleted(unit4To7Problems),
+          unit4Available: unit4To7Problems.length,
+          unit5Solved: countCompleted(unit5To7Problems),
+          unit5Available: unit5To7Problems.length
+        }
+      };
+    }
+
     const courseModules = course?.modules || [];
     const schedule: any = course?.codingTestSchedule || student?.scheduledCodingTests?.[courseId] || {};
     const allTests = Array.isArray(schedule?.tests) ? schedule.tests.filter((test: any) => test.enabled !== false) : [];
@@ -3628,6 +3748,21 @@ solve()`
                       <i className="fa-solid fa-file-excel"></i> Export {filteredStudents.length} to Excel
                     </button>
 
+                    {canViewInternalMarks && (
+                      <button
+                        onClick={async () => {
+                          await exportPythonRubricsToExcel(filteredStudents, courses);
+                          setExportSuccessMessage(`Exported the Python rubric for ${filteredStudents.length} filtered student records.`);
+                          setTimeout(() => setExportSuccessMessage(null), 4000);
+                        }}
+                        disabled={filteredStudents.length === 0}
+                        title="Export the separate Python Units 3-5 rubric workbook"
+                        className="px-3 py-1.5 border border-blue-300 hover:bg-blue-50 text-blue-700 text-xs font-bold rounded-lg flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <i className="fa-solid fa-table text-blue-600"></i> Export Python Rubrics
+                      </button>
+                    )}
+
                     {/* Export CSV Button */}
                     <button
                       onClick={() => {
@@ -4207,29 +4342,26 @@ solve()`
                   </div>
 
                   <div className="p-5 overflow-y-auto space-y-4 bg-slate-50">
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                      <div className="bg-white border border-slate-200 rounded-xl p-3">
-                        <div className="text-[10px] uppercase font-bold text-slate-500">Learning</div>
-                        <div className="text-xl font-black text-slate-900 mt-1">{assessment.learningScore}<span className="text-xs text-slate-400">/25</span></div>
-                        <div className="text-[10px] text-slate-500">{completedLessons}/{totalLessons} lessons</div>
+                    {assessmentBreakdown.courseId === 'python-programming' ? (
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                        <div className="bg-white border border-slate-200 rounded-xl p-3"><div className="text-[10px] uppercase font-bold text-slate-500">Units 3-13</div><div className="text-xl font-black text-slate-900 mt-1">{assessment.pythonRubric?.unit3To13Score || 0}<span className="text-xs text-slate-400">/25</span></div></div>
+                        <div className="bg-white border border-slate-200 rounded-xl p-3"><div className="text-[10px] uppercase font-bold text-slate-500">Units 4-7</div><div className="text-xl font-black text-slate-900 mt-1">{assessment.pythonRubric?.unit4To7Score || 0}<span className="text-xs text-slate-400">/25</span></div></div>
+                        <div className="bg-white border border-slate-200 rounded-xl p-3"><div className="text-[10px] uppercase font-bold text-slate-500">Units 5-7</div><div className="text-xl font-black text-slate-900 mt-1">{assessment.pythonRubric?.unit5To7Score || 0}<span className="text-xs text-slate-400">/25</span></div></div>
+                        <div className="bg-white border border-slate-200 rounded-xl p-3"><div className="text-[10px] uppercase font-bold text-slate-500">Accuracy</div><div className="text-xl font-black text-emerald-700 mt-1">{assessment.pythonRubric?.accuracyScore || 0}<span className="text-xs text-slate-400">/15</span></div></div>
+                        <div className="bg-white border border-slate-200 rounded-xl p-3"><div className="text-[10px] uppercase font-bold text-slate-500">Execution Time</div><div className="text-xl font-black text-cyan-700 mt-1">{assessment.pythonRubric?.executionTimeScore || 0}<span className="text-xs text-slate-400">/5</span></div></div>
+                        <div className="bg-white border border-slate-200 rounded-xl p-3"><div className="text-[10px] uppercase font-bold text-slate-500">Deadline</div><div className="text-xl font-black text-bitwise-700 mt-1">{assessment.pythonRubric?.deadlineScore || 5}<span className="text-xs text-slate-400">/5</span></div></div>
+                        <div className="bg-white border border-slate-200 rounded-xl p-3 sm:col-span-3"><div className="text-[10px] uppercase font-bold text-slate-500">Final Internal</div><div className="text-xl font-black text-bitwise-700 mt-1">{assessment.totalInternalMarks}<span className="text-xs text-slate-400">/100</span></div></div>
                       </div>
-                      <div className="bg-white border border-slate-200 rounded-xl p-3">
-                        <div className="text-[10px] uppercase font-bold text-slate-500">Coding Tests</div>
-                        <div className="text-xl font-black text-cyan-700 mt-1">{assessment.codingTest1Marks + assessment.codingTest2Marks}<span className="text-xs text-slate-400">/50</span></div>
-                        <div className="text-[10px] text-slate-500">CT1 {assessment.codingTest1Marks}/25 · CT2 {assessment.codingTest2Marks}/25</div>
+                    ) : (
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                        <div className="bg-white border border-slate-200 rounded-xl p-3"><div className="text-[10px] uppercase font-bold text-slate-500">Learning</div><div className="text-xl font-black text-slate-900 mt-1">{assessment.learningScore}<span className="text-xs text-slate-400">/25</span></div><div className="text-[10px] text-slate-500">{completedLessons}/{totalLessons} lessons</div></div>
+                        <div className="bg-white border border-slate-200 rounded-xl p-3"><div className="text-[10px] uppercase font-bold text-slate-500">Coding Tests</div><div className="text-xl font-black text-cyan-700 mt-1">{assessment.codingTest1Marks + assessment.codingTest2Marks}<span className="text-xs text-slate-400">/50</span></div></div>
+                        <div className="bg-white border border-slate-200 rounded-xl p-3"><div className="text-[10px] uppercase font-bold text-slate-500">Efficiency</div><div className="text-xl font-black text-emerald-700 mt-1">{assessment.efficiencyScore}<span className="text-xs text-slate-400">/25</span></div></div>
+                        <div className="bg-white border border-slate-200 rounded-xl p-3"><div className="text-[10px] uppercase font-bold text-slate-500">Final Internal</div><div className="text-xl font-black text-bitwise-700 mt-1">{assessment.totalInternalMarks}<span className="text-xs text-slate-400">/100</span></div></div>
                       </div>
-                      <div className="bg-white border border-slate-200 rounded-xl p-3">
-                        <div className="text-[10px] uppercase font-bold text-slate-500">Efficiency</div>
-                        <div className="text-xl font-black text-emerald-700 mt-1">{assessment.efficiencyScore}<span className="text-xs text-slate-400">/25</span></div>
-                        <div className="text-[10px] text-slate-500">{acceptedProblems.length} accepted submissions</div>
-                      </div>
-                      <div className="bg-white border border-slate-200 rounded-xl p-3">
-                        <div className="text-[10px] uppercase font-bold text-slate-500">Final Internal</div>
-                        <div className="text-xl font-black text-bitwise-700 mt-1">{assessment.totalInternalMarks}<span className="text-xs text-slate-400">/100</span></div>
-                        <div className="text-[10px] text-rose-600">Deadline penalty: {assessment.deadlinePenaltyPercent}%</div>
-                      </div>
-                    </div>
+                    )}
 
+                    {assessmentBreakdown.courseId !== 'python-programming' && (
                     <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
                       <div className="p-3 border-b border-slate-200 flex items-center justify-between">
                         <div>
@@ -4260,10 +4392,13 @@ solve()`
                         </div>
                       )}
                     </div>
+                    )}
 
                     <div className="bg-cyan-50 border border-cyan-200 rounded-xl p-3 text-[11px] text-cyan-900">
                       <i className="fa-solid fa-circle-info mr-1.5"></i>
-                      Final score = Learning ({assessment.learningScore}) + Coding Tests ({assessment.codingTest1Marks + assessment.codingTest2Marks}) + Efficiency ({assessment.efficiencyScore}), then the {assessment.deadlinePenaltyPercent}% deadline penalty is applied.
+                      {assessmentBreakdown.courseId === 'python-programming'
+                        ? `Final score = Units 3-13 (${assessment.pythonRubric?.unit3To13Score || 0}) + Units 4-7 (${assessment.pythonRubric?.unit4To7Score || 0}) + Units 5-7 (${assessment.pythonRubric?.unit5To7Score || 0}) + Accuracy (${assessment.pythonRubric?.accuracyScore || 0}) + Execution Time (${assessment.pythonRubric?.executionTimeScore || 0}) + Deadline (${assessment.pythonRubric?.deadlineScore || 5}).`
+                        : `Final score = Learning (${assessment.learningScore}) + Coding Tests (${assessment.codingTest1Marks + assessment.codingTest2Marks}) + Efficiency (${assessment.efficiencyScore}), then the ${assessment.deadlinePenaltyPercent}% deadline penalty is applied.`}
                     </div>
                   </div>
                 </div>
@@ -4636,29 +4771,40 @@ solve()`
                                   </span>
                                 </div>
 
-                                <div className="grid grid-cols-2 gap-2 text-[11px]">
-                                  <div className="bg-white border border-slate-200 rounded-lg p-2">
-                                    <div className="text-slate-500">Learning 25%</div>
-                                    <div className="mt-1 font-bold text-slate-900">
-                                      {computeInternalAssessment(selectedStudentForDetails, cp.courseId, fullCourse).learningScore}%
-                                    </div>
+                                {cp.courseId === 'python-programming' ? (
+                                  (() => {
+                                    const pythonAssessment = computeInternalAssessment(selectedStudentForDetails, cp.courseId, fullCourse);
+                                    const rubric = pythonAssessment.pythonRubric;
+                                    return (
+                                      <div className="grid grid-cols-2 gap-2 text-[11px]">
+                                        <div className="bg-white border border-slate-200 rounded-lg p-2"><div className="text-slate-500">Units 3-13</div><div className="mt-1 font-bold text-slate-900">{rubric?.unit3To13Score || 0}/25</div></div>
+                                        <div className="bg-white border border-slate-200 rounded-lg p-2"><div className="text-slate-500">Units 4-7</div><div className="mt-1 font-bold text-slate-900">{rubric?.unit4To7Score || 0}/25</div></div>
+                                        <div className="bg-white border border-slate-200 rounded-lg p-2"><div className="text-slate-500">Units 5-7</div><div className="mt-1 font-bold text-slate-900">{rubric?.unit5To7Score || 0}/25</div></div>
+                                        <div className="bg-white border border-slate-200 rounded-lg p-2"><div className="text-slate-500">Accuracy</div><div className="mt-1 font-bold text-slate-900">{rubric?.accuracyScore || 0}/15</div></div>
+                                        <div className="bg-white border border-slate-200 rounded-lg p-2"><div className="text-slate-500">Execution Time</div><div className="mt-1 font-bold text-slate-900">{rubric?.executionTimeScore || 0}/5</div></div>
+                                        <div className="bg-white border border-slate-200 rounded-lg p-2"><div className="text-slate-500">Deadline</div><div className="mt-1 font-bold text-slate-900">{rubric?.deadlineScore || 5}/5</div></div>
+                                      </div>
+                                    );
+                                  })()
+                                ) : (
+                                  <div className="grid grid-cols-2 gap-2 text-[11px]">
+                                    <div className="bg-white border border-slate-200 rounded-lg p-2"><div className="text-slate-500">Learning 25%</div><div className="mt-1 font-bold text-slate-900">{computeInternalAssessment(selectedStudentForDetails, cp.courseId, fullCourse).learningScore}%</div></div>
+                                    <div className="bg-white border border-slate-200 rounded-lg p-2"><div className="text-slate-500">Efficiency 25%</div><div className="mt-1 font-bold text-slate-900">{computeInternalAssessment(selectedStudentForDetails, cp.courseId, fullCourse).efficiencyScore}%</div></div>
                                   </div>
-                                  <div className="bg-white border border-slate-200 rounded-lg p-2">
-                                    <div className="text-slate-500">Efficiency 25%</div>
-                                    <div className="mt-1 font-bold text-slate-900">
-                                      {computeInternalAssessment(selectedStudentForDetails, cp.courseId, fullCourse).efficiencyScore}%
-                                    </div>
-                                  </div>
-                                </div>
+                                )}
 
                                 <div className="space-y-2 text-[11px]">
-                                  <div className="flex items-center justify-between gap-2 rounded-lg bg-white border border-slate-200 px-2 py-1.5">
-                                    <span>Deadline Penalty</span>
-                                    <span className="min-w-[3.5rem] rounded bg-slate-100 px-2 py-1 text-right font-bold text-slate-700">
-                                      {computeInternalAssessment(selectedStudentForDetails, cp.courseId, fullCourse).deadlinePenaltyPercent}%
-                                    </span>
-                                  </div>
+                                  {cp.courseId !== 'python-programming' && (
+                                    <div className="flex items-center justify-between gap-2 rounded-lg bg-white border border-slate-200 px-2 py-1.5">
+                                      <span>Deadline Penalty</span>
+                                      <span className="min-w-[3.5rem] rounded bg-slate-100 px-2 py-1 text-right font-bold text-slate-700">
+                                        {computeInternalAssessment(selectedStudentForDetails, cp.courseId, fullCourse).deadlinePenaltyPercent}%
+                                      </span>
+                                    </div>
+                                  )}
 
+                                  {cp.courseId !== 'python-programming' && (
+                                    <>
                                   <div className="rounded-lg bg-white border border-slate-200 p-2 space-y-2">
                                     <div className="flex items-center justify-between gap-2">
                                       <span>Coding Test 1</span>
@@ -4744,6 +4890,8 @@ solve()`
                                       className="w-full border border-slate-200 rounded px-2 py-1.5 focus:outline-none focus:border-bitwise-500 disabled:bg-slate-100"
                                     />
                                   </div>
+                                    </>
+                                  )}
                                 </div>
                               </div>
                             )}
