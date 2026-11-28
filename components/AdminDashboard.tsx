@@ -763,7 +763,7 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
     return { codingTest1Marks, codingTest2Marks, totalCodingTestMarks, problemDetails };
   };
 
-  const computeInternalAssessment = (student: StudentOverview, courseId: string, course?: Course): CourseInternalAssessment => {
+  const computeInternalAssessment = (student: StudentOverview, courseId: string, course?: Course, allStudents: StudentOverview[] = students): CourseInternalAssessment => {
     const existing: Partial<CourseInternalAssessment> = student.internalAssessments?.[courseId] || {};
 
     if (courseId === 'python-programming') {
@@ -817,20 +817,69 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
       const unit5To7Problems = unit5Problems;
 
       const countCompleted = (problems: Lesson[]) => problems.filter(problem => completedProblemIds.has(problem.id)).length;
-      const unit3To13Score = challengeScale25(countCompleted(unit3To13Problems), 13);
-      const unit4To7Score = challengeScale25(countCompleted(unit4To7Problems), 7);
-      const unit5To7Score = challengeScale25(countCompleted(unit5To7Problems), 7);
+      const unit3To13Score = challengeScale25(countCompleted(unit3To13Problems), unit3To13Problems.length);
+      const challengeScale20 = (completed: number, available: number): number => {
+        if (available <= 0 || completed <= 0) return 0;
+        if (completed >= available) return 20;
+        if (completed >= 6) return 18;
+        if (completed >= 4) return 15;
+        if (completed >= 2) return 10;
+        return 7;
+      };
+      const unit4To7Score = challengeScale20(countCompleted(unit4To7Problems), unit4To7Problems.length);
+      const unit5To7Score = challengeScale20(countCompleted(unit5To7Problems), unit5To7Problems.length);
 
-      const attemptCount = (student.submissions || []).filter(submission =>
-        submission.courseId === courseId && !submission.isPractice
+      const normalizeIdentity = (value?: string) => (value || '').trim().toLowerCase();
+      const classStudents = (allStudents || []).filter(candidate => {
+        if (candidate.role !== 'student') return false;
+        if (normalizeIdentity(candidate.dept) !== normalizeIdentity(student.dept)) return false;
+        if (normalizeIdentity(candidate.section) !== normalizeIdentity(student.section)) return false;
+        if (normalizeIdentity(candidate.year) !== normalizeIdentity(student.year)) return false;
+        return true;
+      });
+      const effectiveStrength = classStudents.length > 0 ? classStudents.length : 1;
+      const classLabel: '60+' | '30+' | 'Under 30' = effectiveStrength >= 60 ? '60+' : effectiveStrength >= 30 ? '30+' : 'Under 30';
+
+      const unitRubricProblemIds = new Set([
+        ...unit3Problems,
+        ...unit4Problems,
+        ...unit5Problems
+      ].map(problem => problem.id));
+
+      const getWrongSubmissionCount = (candidate: StudentOverview) => (candidate.submissions || []).filter(submission =>
+        submission.courseId === courseId &&
+        !submission.isPractice &&
+        submission.status !== 'ACCEPTED' &&
+        unitRubricProblemIds.has(submission.problemId)
       ).length;
-      const accuracyScore = attemptCount === 0 ? 0
-        : attemptCount <= 10 ? 15
-        : attemptCount <= 20 ? 13
-        : attemptCount <= 30 ? 12
-        : attemptCount <= 40 ? 10
-        : attemptCount <= 50 ? 8
-        : 7;
+
+      const getAccuracyRank = () => {
+        const sorted = [...classStudents].sort((first, second) => {
+          const firstCount = getWrongSubmissionCount(first);
+          const secondCount = getWrongSubmissionCount(second);
+          if (firstCount !== secondCount) return firstCount - secondCount;
+          return (first.regNo || first.displayName).localeCompare(second.regNo || second.displayName);
+        });
+        const index = sorted.findIndex(candidate => candidate.uid === student.uid);
+        return index >= 0 ? index + 1 : effectiveStrength;
+      };
+
+      const accuracyRank = getAccuracyRank();
+      const scaledRankLimit = (limit: number) => effectiveStrength >= 60
+        ? limit
+        : Math.max(1, Math.ceil(limit * effectiveStrength / 60));
+      const accuracyScore = accuracyRank <= scaledRankLimit(5) ? 20
+        : accuracyRank <= scaledRankLimit(10) ? 18
+        : accuracyRank <= scaledRankLimit(15) ? 17
+        : accuracyRank <= scaledRankLimit(20) ? 15
+        : accuracyRank <= scaledRankLimit(25) ? 13
+        : accuracyRank <= scaledRankLimit(30) ? 12
+        : accuracyRank <= scaledRankLimit(35) ? 11
+        : accuracyRank <= scaledRankLimit(40) ? 10
+        : accuracyRank <= scaledRankLimit(45) ? 8
+        : accuracyRank <= scaledRankLimit(50) ? 7
+        : accuracyRank <= scaledRankLimit(55) ? 6
+        : 5;
 
       const parseExecutionSeconds = (value?: string): number | null => {
         if (!value) return null;
@@ -846,12 +895,34 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
       const fastestExecutionTime = acceptedExecutionTimes.length > 0
         ? Math.min(...acceptedExecutionTimes)
         : null;
-      const executionTimeScore = fastestExecutionTime === null ? 0
-        : fastestExecutionTime <= 10 ? 5
-        : fastestExecutionTime <= 20 ? 5
-        : fastestExecutionTime <= 30 ? 3
-        : fastestExecutionTime <= 40 ? 3
-        : fastestExecutionTime <= 50 ? 2
+      const getFastestAcceptedTime = (candidate: StudentOverview): number => {
+        const times = (candidate.submissions || []).filter(submission =>
+          submission.courseId === courseId &&
+          submission.status === 'ACCEPTED' &&
+          !submission.isPractice
+        ).map(submission => parseExecutionSeconds(submission.executionTime)).filter((value): value is number => value !== null);
+        return times.length > 0 ? Math.min(...times) : Number.POSITIVE_INFINITY;
+      };
+
+      const executionSorted = [...classStudents].sort((first, second) => {
+        const firstTime = getFastestAcceptedTime(first);
+        const secondTime = getFastestAcceptedTime(second);
+        if (firstTime !== secondTime) return firstTime - secondTime;
+        return (first.regNo || first.displayName).localeCompare(second.regNo || second.displayName);
+      });
+      const executionIndex = executionSorted.findIndex(candidate => candidate.uid === student.uid);
+      const executionRank = executionIndex >= 0 ? executionIndex + 1 : effectiveStrength;
+      const executionTimeScore = executionRank <= scaledRankLimit(5) ? 10
+        : executionRank <= scaledRankLimit(10) ? 8
+        : executionRank <= scaledRankLimit(15) ? 7
+        : executionRank <= scaledRankLimit(20) ? 6
+        : executionRank <= scaledRankLimit(25) ? 5
+        : executionRank <= scaledRankLimit(30) ? 4
+        : executionRank <= scaledRankLimit(35) ? 3
+        : executionRank <= scaledRankLimit(40) ? 2
+        : executionRank <= scaledRankLimit(45) ? 2
+        : executionRank <= scaledRankLimit(50) ? 1
+        : executionRank <= scaledRankLimit(55) ? 1
         : 1;
 
       const deadlineScore = 5;
@@ -875,6 +946,8 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
           accuracyScore,
           executionTimeScore,
           deadlineScore,
+          classStrength: effectiveStrength,
+          classLabel,
           unit3Solved: countCompleted(unit3To13Problems),
           unit3Available: unit3To13Problems.length,
           unit4Solved: countCompleted(unit4To7Problems),
@@ -4345,10 +4418,10 @@ solve()`
                     {assessmentBreakdown.courseId === 'python-programming' ? (
                       <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
                         <div className="bg-white border border-slate-200 rounded-xl p-3"><div className="text-[10px] uppercase font-bold text-slate-500">Units 3-13</div><div className="text-xl font-black text-slate-900 mt-1">{assessment.pythonRubric?.unit3To13Score || 0}<span className="text-xs text-slate-400">/25</span></div></div>
-                        <div className="bg-white border border-slate-200 rounded-xl p-3"><div className="text-[10px] uppercase font-bold text-slate-500">Units 4-7</div><div className="text-xl font-black text-slate-900 mt-1">{assessment.pythonRubric?.unit4To7Score || 0}<span className="text-xs text-slate-400">/25</span></div></div>
-                        <div className="bg-white border border-slate-200 rounded-xl p-3"><div className="text-[10px] uppercase font-bold text-slate-500">Units 5-7</div><div className="text-xl font-black text-slate-900 mt-1">{assessment.pythonRubric?.unit5To7Score || 0}<span className="text-xs text-slate-400">/25</span></div></div>
-                        <div className="bg-white border border-slate-200 rounded-xl p-3"><div className="text-[10px] uppercase font-bold text-slate-500">Accuracy</div><div className="text-xl font-black text-emerald-700 mt-1">{assessment.pythonRubric?.accuracyScore || 0}<span className="text-xs text-slate-400">/15</span></div></div>
-                        <div className="bg-white border border-slate-200 rounded-xl p-3"><div className="text-[10px] uppercase font-bold text-slate-500">Execution Time</div><div className="text-xl font-black text-cyan-700 mt-1">{assessment.pythonRubric?.executionTimeScore || 0}<span className="text-xs text-slate-400">/5</span></div></div>
+                        <div className="bg-white border border-slate-200 rounded-xl p-3"><div className="text-[10px] uppercase font-bold text-slate-500">Units 4-7</div><div className="text-xl font-black text-slate-900 mt-1">{assessment.pythonRubric?.unit4To7Score || 0}<span className="text-xs text-slate-400">/20</span></div></div>
+                        <div className="bg-white border border-slate-200 rounded-xl p-3"><div className="text-[10px] uppercase font-bold text-slate-500">Units 5-7</div><div className="text-xl font-black text-slate-900 mt-1">{assessment.pythonRubric?.unit5To7Score || 0}<span className="text-xs text-slate-400">/20</span></div></div>
+                        <div className="bg-white border border-slate-200 rounded-xl p-3"><div className="text-[10px] uppercase font-bold text-slate-500">Accuracy ({assessment.pythonRubric?.classLabel || 'Cohort'})</div><div className="text-xl font-black text-emerald-700 mt-1">{assessment.pythonRubric?.accuracyScore || 0}<span className="text-xs text-slate-400">/20</span></div></div>
+                        <div className="bg-white border border-slate-200 rounded-xl p-3"><div className="text-[10px] uppercase font-bold text-slate-500">Execution Time</div><div className="text-xl font-black text-cyan-700 mt-1">{assessment.pythonRubric?.executionTimeScore || 0}<span className="text-xs text-slate-400">/10</span></div></div>
                         <div className="bg-white border border-slate-200 rounded-xl p-3"><div className="text-[10px] uppercase font-bold text-slate-500">Deadline</div><div className="text-xl font-black text-bitwise-700 mt-1">{assessment.pythonRubric?.deadlineScore || 5}<span className="text-xs text-slate-400">/5</span></div></div>
                         <div className="bg-white border border-slate-200 rounded-xl p-3 sm:col-span-3"><div className="text-[10px] uppercase font-bold text-slate-500">Final Internal</div><div className="text-xl font-black text-bitwise-700 mt-1">{assessment.totalInternalMarks}<span className="text-xs text-slate-400">/100</span></div></div>
                       </div>
@@ -4778,10 +4851,10 @@ solve()`
                                     return (
                                       <div className="grid grid-cols-2 gap-2 text-[11px]">
                                         <div className="bg-white border border-slate-200 rounded-lg p-2"><div className="text-slate-500">Units 3-13</div><div className="mt-1 font-bold text-slate-900">{rubric?.unit3To13Score || 0}/25</div></div>
-                                        <div className="bg-white border border-slate-200 rounded-lg p-2"><div className="text-slate-500">Units 4-7</div><div className="mt-1 font-bold text-slate-900">{rubric?.unit4To7Score || 0}/25</div></div>
-                                        <div className="bg-white border border-slate-200 rounded-lg p-2"><div className="text-slate-500">Units 5-7</div><div className="mt-1 font-bold text-slate-900">{rubric?.unit5To7Score || 0}/25</div></div>
-                                        <div className="bg-white border border-slate-200 rounded-lg p-2"><div className="text-slate-500">Accuracy</div><div className="mt-1 font-bold text-slate-900">{rubric?.accuracyScore || 0}/15</div></div>
-                                        <div className="bg-white border border-slate-200 rounded-lg p-2"><div className="text-slate-500">Execution Time</div><div className="mt-1 font-bold text-slate-900">{rubric?.executionTimeScore || 0}/5</div></div>
+                                        <div className="bg-white border border-slate-200 rounded-lg p-2"><div className="text-slate-500">Units 4-7</div><div className="mt-1 font-bold text-slate-900">{rubric?.unit4To7Score || 0}/20</div></div>
+                                        <div className="bg-white border border-slate-200 rounded-lg p-2"><div className="text-slate-500">Units 5-7</div><div className="mt-1 font-bold text-slate-900">{rubric?.unit5To7Score || 0}/20</div></div>
+                                        <div className="bg-white border border-slate-200 rounded-lg p-2"><div className="text-slate-500">Accuracy ({rubric?.classLabel || 'Cohort'}) · Strength {rubric?.classStrength || 0}</div><div className="mt-1 font-bold text-slate-900">{rubric?.accuracyScore || 0}/20</div></div>
+                                        <div className="bg-white border border-slate-200 rounded-lg p-2"><div className="text-slate-500">Execution Time</div><div className="mt-1 font-bold text-slate-900">{rubric?.executionTimeScore || 0}/10</div></div>
                                         <div className="bg-white border border-slate-200 rounded-lg p-2"><div className="text-slate-500">Deadline</div><div className="mt-1 font-bold text-slate-900">{rubric?.deadlineScore || 5}/5</div></div>
                                       </div>
                                     );

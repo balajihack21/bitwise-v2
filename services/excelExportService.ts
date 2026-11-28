@@ -1,7 +1,12 @@
 import { Course, CourseInternalAssessment } from '../types';
 import { StudentOverview } from './firebase';
 
-const getCalculatedInternalAssessment = (student: StudentOverview, courseId: string, catalogCourse?: Course): CourseInternalAssessment => {
+const getCalculatedInternalAssessment = (
+  student: StudentOverview,
+  courseId: string,
+  catalogCourse?: Course,
+  allStudents: StudentOverview[] = []
+): CourseInternalAssessment => {
   const existing: Partial<CourseInternalAssessment> = student.internalAssessments?.[courseId] || {};
 
   if (courseId === 'python-programming') {
@@ -48,20 +53,73 @@ const getCalculatedInternalAssessment = (student: StudentOverview, courseId: str
     const completedProblemIds = new Set(student.completedLessonIds || []);
     const countCompleted = (problems: typeof unit3Problems) => problems.filter(problem => completedProblemIds.has(problem.id)).length;
 
-    const unit3To13Score = challengeScale25(countCompleted(unit3Problems), 13);
-    const unit4To7Score = challengeScale25(countCompleted(unit4Problems), 7);
-    const unit5To7Score = challengeScale25(countCompleted(unit5Problems), 7);
+    const unit3To13Score = challengeScale25(countCompleted(unit3Problems), unit3Problems.length);
+    const challengeScale20 = (completed: number, available: number): number => {
+      if (available <= 0 || completed <= 0) return 0;
+      if (completed >= available) return 20;
+      if (completed >= 6) return 18;
+      if (completed >= 4) return 15;
+      if (completed >= 2) return 10;
+      return 7;
+    };
+    const unit4To7Score = challengeScale20(countCompleted(unit4Problems), unit4Problems.length);
+    const unit5To7Score = challengeScale20(countCompleted(unit5Problems), unit5Problems.length);
 
-    const attemptCount = (student.submissions || []).filter(submission =>
-      submission.courseId === courseId && !submission.isPractice
+    const normalizeIdentity = (value?: string) => (value || '').trim().toLowerCase();
+    const classStrength = allStudents.filter(candidate => {
+      if (candidate.role !== 'student') return false;
+      if (normalizeIdentity(candidate.dept) !== normalizeIdentity(student.dept)) return false;
+      if (normalizeIdentity(candidate.section) !== normalizeIdentity(student.section)) return false;
+      if (normalizeIdentity(candidate.year) !== normalizeIdentity(student.year)) return false;
+      return true;
+    }).length;
+    const effectiveStrength = classStrength > 0 ? classStrength : 1;
+    const classLabel: '60+' | '30+' | 'Under 30' = effectiveStrength >= 60 ? '60+' : effectiveStrength >= 30 ? '30+' : 'Under 30';
+
+    const unitRubricProblemIds = new Set([
+      ...unit3Problems,
+      ...unit4Problems,
+      ...unit5Problems
+    ].map(problem => problem.id));
+
+    const getWrongSubmissionCount = (candidate: StudentOverview) => (candidate.submissions || []).filter(submission =>
+      submission.courseId === courseId &&
+      !submission.isPractice &&
+      submission.status !== 'ACCEPTED' &&
+      unitRubricProblemIds.has(submission.problemId)
     ).length;
-    const accuracyScore = attemptCount === 0 ? 0
-      : attemptCount <= 10 ? 15
-      : attemptCount <= 20 ? 13
-      : attemptCount <= 30 ? 12
-      : attemptCount <= 40 ? 10
-      : attemptCount <= 50 ? 8
-      : 7;
+
+    const classStudents = allStudents.filter(candidate => {
+      if (candidate.role !== 'student') return false;
+      if (normalizeIdentity(candidate.dept) !== normalizeIdentity(student.dept)) return false;
+      if (normalizeIdentity(candidate.section) !== normalizeIdentity(student.section)) return false;
+      if (normalizeIdentity(candidate.year) !== normalizeIdentity(student.year)) return false;
+      return true;
+    });
+
+    const accuracySorted = [...classStudents].sort((first, second) => {
+      const firstCount = getWrongSubmissionCount(first);
+      const secondCount = getWrongSubmissionCount(second);
+      if (firstCount !== secondCount) return firstCount - secondCount;
+      return (first.regNo || first.displayName).localeCompare(second.regNo || second.displayName);
+    });
+    const accuracyIndex = accuracySorted.findIndex(candidate => candidate.uid === student.uid);
+    const accuracyRank = accuracyIndex >= 0 ? accuracyIndex + 1 : effectiveStrength;
+    const scaledRankLimit = (limit: number) => effectiveStrength >= 60
+      ? limit
+      : Math.max(1, Math.ceil(limit * effectiveStrength / 60));
+    const accuracyScore = accuracyRank <= scaledRankLimit(5) ? 20
+      : accuracyRank <= scaledRankLimit(10) ? 18
+      : accuracyRank <= scaledRankLimit(15) ? 17
+      : accuracyRank <= scaledRankLimit(20) ? 15
+      : accuracyRank <= scaledRankLimit(25) ? 13
+      : accuracyRank <= scaledRankLimit(30) ? 12
+      : accuracyRank <= scaledRankLimit(35) ? 11
+      : accuracyRank <= scaledRankLimit(40) ? 10
+      : accuracyRank <= scaledRankLimit(45) ? 8
+      : accuracyRank <= scaledRankLimit(50) ? 7
+      : accuracyRank <= scaledRankLimit(55) ? 6
+      : 5;
 
     const parseExecutionSeconds = (value?: string): number | null => {
       if (!value) return null;
@@ -74,12 +132,34 @@ const getCalculatedInternalAssessment = (student: StudentOverview, courseId: str
       .map(submission => parseExecutionSeconds(submission.executionTime))
       .filter((value): value is number => value !== null);
     const fastestExecutionTime = executionTimes.length > 0 ? Math.min(...executionTimes) : null;
-    const executionTimeScore = fastestExecutionTime === null ? 0
-      : fastestExecutionTime <= 10 ? 5
-      : fastestExecutionTime <= 20 ? 5
-      : fastestExecutionTime <= 30 ? 3
-      : fastestExecutionTime <= 40 ? 3
-      : fastestExecutionTime <= 50 ? 2
+    const getFastestAcceptedTime = (candidate: StudentOverview): number => {
+      const times = (candidate.submissions || []).filter(submission =>
+        submission.courseId === courseId &&
+        submission.status === 'ACCEPTED' &&
+        !submission.isPractice
+      ).map(submission => parseExecutionSeconds(submission.executionTime)).filter((value): value is number => value !== null);
+      return times.length > 0 ? Math.min(...times) : Number.POSITIVE_INFINITY;
+    };
+
+    const executionSorted = [...classStudents].sort((first, second) => {
+      const firstTime = getFastestAcceptedTime(first);
+      const secondTime = getFastestAcceptedTime(second);
+      if (firstTime !== secondTime) return firstTime - secondTime;
+      return (first.regNo || first.displayName).localeCompare(second.regNo || second.displayName);
+    });
+    const executionIndex = executionSorted.findIndex(candidate => candidate.uid === student.uid);
+    const executionRank = executionIndex >= 0 ? executionIndex + 1 : effectiveStrength;
+    const executionTimeScore = executionRank <= scaledRankLimit(5) ? 10
+      : executionRank <= scaledRankLimit(10) ? 8
+      : executionRank <= scaledRankLimit(15) ? 7
+      : executionRank <= scaledRankLimit(20) ? 6
+      : executionRank <= scaledRankLimit(25) ? 5
+      : executionRank <= scaledRankLimit(30) ? 4
+      : executionRank <= scaledRankLimit(35) ? 3
+      : executionRank <= scaledRankLimit(40) ? 2
+      : executionRank <= scaledRankLimit(45) ? 2
+      : executionRank <= scaledRankLimit(50) ? 1
+      : executionRank <= scaledRankLimit(55) ? 1
       : 1;
 
     const deadlineScore = 5;
@@ -103,6 +183,8 @@ const getCalculatedInternalAssessment = (student: StudentOverview, courseId: str
         accuracyScore,
         executionTimeScore,
         deadlineScore,
+        classStrength: effectiveStrength,
+        classLabel,
         unit3Solved: countCompleted(unit3Problems),
         unit3Available: unit3Problems.length,
         unit4Solved: countCompleted(unit4Problems),
@@ -373,7 +455,7 @@ export const exportStudentsToExcel = (
       : 'None yet';
     const internalSummary = includeInternalMarks ? enrolledCourses.reduce((acc, cp) => {
       const course = catalogCourses.find(item => item.id === cp.courseId);
-      const assessment = getCalculatedInternalAssessment(s, cp.courseId, course);
+      const assessment = getCalculatedInternalAssessment(s, cp.courseId, course, students);
       acc.total += assessment.totalInternalMarks;
       acc.count += 1;
       acc.learning += assessment.learningScore;
@@ -536,12 +618,12 @@ export const exportStudentsToExcel = (
     <Cell ss:StyleID="HeaderStyle"><Data ss:Type="String">UNIT 3 - NUMBER OF CHALLENGES SOLVED</Data></Cell>
     <Cell ss:StyleID="HeaderStyle"><Data ss:Type="String">UNIT 3 MARKS(25)</Data></Cell>
     <Cell ss:StyleID="HeaderStyle"><Data ss:Type="String">UNIT 4 - NUMBER OF CHALLENGES SOLVED</Data></Cell>
-    <Cell ss:StyleID="HeaderStyle"><Data ss:Type="String">UNIT 4 MARKS(25)</Data></Cell>
+    <Cell ss:StyleID="HeaderStyle"><Data ss:Type="String">UNIT 4 MARKS(20)</Data></Cell>
     <Cell ss:StyleID="HeaderStyle"><Data ss:Type="String">UNIT 5 - NUMBER OF CHALLENGES SOLVED</Data></Cell>
-    <Cell ss:StyleID="HeaderStyle"><Data ss:Type="String">UNIT 5 MARKS(25)</Data></Cell>
+    <Cell ss:StyleID="HeaderStyle"><Data ss:Type="String">UNIT 5 MARKS(20)</Data></Cell>
     <Cell ss:StyleID="HeaderStyle"><Data ss:Type="String">DEADLINE(5)</Data></Cell>
-    <Cell ss:StyleID="HeaderStyle"><Data ss:Type="String">ACCURACY(15)</Data></Cell>
-    <Cell ss:StyleID="HeaderStyle"><Data ss:Type="String">EXECUTION TIME(5)</Data></Cell>
+    <Cell ss:StyleID="HeaderStyle"><Data ss:Type="String">ACCURACY(20)</Data></Cell>
+    <Cell ss:StyleID="HeaderStyle"><Data ss:Type="String">EXECUTION TIME(10)</Data></Cell>
     <Cell ss:StyleID="HeaderStyle"><Data ss:Type="String">TOTAL MARKS(100)</Data></Cell>
    </Row>
 `;
@@ -551,7 +633,7 @@ export const exportStudentsToExcel = (
     enrolled.forEach(cp => {
       if (cp.courseId !== 'python-programming') return;
       const course = catalogCourses.find(item => item.id === cp.courseId);
-      const assessment = getCalculatedInternalAssessment(s, cp.courseId, course);
+      const assessment = getCalculatedInternalAssessment(s, cp.courseId, course, students);
       const rubric = assessment.pythonRubric;
       xml += `
    <Row ss:Height="20">
@@ -800,7 +882,7 @@ export const exportStudentsToCsv = (
           .join(' | ');
     const internalSummary = includeInternalMarks ? enrolled.reduce((acc, cp) => {
       const course = catalogCourses.find(item => item.id === cp.courseId);
-      const assessment = getCalculatedInternalAssessment(s, cp.courseId, course);
+      const assessment = getCalculatedInternalAssessment(s, cp.courseId, course, students);
       acc.total += assessment.totalInternalMarks;
       acc.learning += assessment.learningScore;
       acc.efficiency += assessment.efficiencyScore;
@@ -993,7 +1075,7 @@ export const exportPythonRubricsToExcel = (
 
   const rows = students.flatMap(student => {
     if (!(student.enrolledCourses || []).some(course => course.courseId === 'python-programming')) return [];
-    const assessment = getCalculatedInternalAssessment(student, 'python-programming', pythonCourse);
+    const assessment = getCalculatedInternalAssessment(student, 'python-programming', pythonCourse, students);
     const rubric = assessment.pythonRubric;
     return [{
       regNo: student.regNo || '', name: student.displayName || '',
@@ -1016,9 +1098,9 @@ export const exportPythonRubricsToExcel = (
   ];
   const headers = [
     'REGNO', 'NAME', 'UNIT 3 - NUMBER OF CHALLENGES SOLVED', 'UNIT 3 MARKS(25)',
-    'UNIT 4 - NUMBER OF CHALLENGES SOLVED', 'UNIT 4 MARKS(25)',
-    'UNIT 5 - NUMBER OF CHALLENGES SOLVED', 'UNIT 5 MARKS(25)',
-    'DEADLINE(5)', 'ACCURACY(15)', 'EXECUTION TIME(5)', 'TOTAL MARKS(100)'
+    'UNIT 4 - NUMBER OF CHALLENGES SOLVED', 'UNIT 4 MARKS(20)',
+    'UNIT 5 - NUMBER OF CHALLENGES SOLVED', 'UNIT 5 MARKS(20)',
+    'DEADLINE(5)', 'ACCURACY(20)', 'EXECUTION TIME(10)', 'TOTAL MARKS(100)'
   ];
   return import('xlsx').then(XLSX => {
     const worksheet = XLSX.utils.aoa_to_sheet([

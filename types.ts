@@ -203,6 +203,8 @@ export interface CourseInternalAssessment {
     unit4Available?: number;
     unit5Solved?: number;
     unit5Available?: number;
+    classStrength?: number;
+    classLabel?: '60+' | '30+' | 'Under 30';
   };
 }
 
