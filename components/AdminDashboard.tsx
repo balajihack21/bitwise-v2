@@ -100,6 +100,7 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
     return merged;
   }, [isInstructor, currentUser, courses, currentInstructorEmail]);
+  const canViewPythonRubric = canViewInternalMarks || (isInstructor && assignedCourseIds.includes('python-programming'));
 
   const visibleCourses = useMemo(() => {
     if (!isInstructor) return courses;
@@ -828,6 +829,7 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
       };
       const unit4To7Score = challengeScale20(countCompleted(unit4To7Problems), unit4To7Problems.length);
       const unit5To7Score = challengeScale20(countCompleted(unit5To7Problems), unit5To7Problems.length);
+      const completedUnit3To5Count = countCompleted(unit3To13Problems) + countCompleted(unit4To7Problems) + countCompleted(unit5To7Problems);
 
       const normalizeIdentity = (value?: string) => (value || '').trim().toLowerCase();
       const classStudents = (allStudents || []).filter(candidate => {
@@ -868,7 +870,8 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
       const scaledRankLimit = (limit: number) => effectiveStrength >= 60
         ? limit
         : Math.max(1, Math.ceil(limit * effectiveStrength / 60));
-      const accuracyScore = accuracyRank <= scaledRankLimit(5) ? 20
+      const accuracyScore = completedUnit3To5Count === 0 ? 0
+        : accuracyRank <= scaledRankLimit(5) ? 20
         : accuracyRank <= scaledRankLimit(10) ? 18
         : accuracyRank <= scaledRankLimit(15) ? 17
         : accuracyRank <= scaledRankLimit(20) ? 15
@@ -912,7 +915,8 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
       });
       const executionIndex = executionSorted.findIndex(candidate => candidate.uid === student.uid);
       const executionRank = executionIndex >= 0 ? executionIndex + 1 : effectiveStrength;
-      const executionTimeScore = executionRank <= scaledRankLimit(5) ? 10
+      const executionTimeScore = completedUnit3To5Count === 0 ? 0
+        : executionRank <= scaledRankLimit(5) ? 10
         : executionRank <= scaledRankLimit(10) ? 8
         : executionRank <= scaledRankLimit(15) ? 7
         : executionRank <= scaledRankLimit(20) ? 6
@@ -925,7 +929,7 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
         : executionRank <= scaledRankLimit(55) ? 1
         : 1;
 
-      const deadlineScore = 5;
+      const deadlineScore = completedUnit3To5Count === 0 ? 0 : 5;
       const totalInternalMarks = Math.max(0, Math.min(100,
         unit3To13Score + unit4To7Score + unit5To7Score + accuracyScore + executionTimeScore + deadlineScore
       ));
@@ -3821,14 +3825,33 @@ solve()`
                       <i className="fa-solid fa-file-excel"></i> Export {filteredStudents.length} to Excel
                     </button>
 
-                    {canViewInternalMarks && (
+                    {(canViewInternalMarks || (isInstructor && assignedCourseIds.includes('python-programming'))) && (
                       <button
                         onClick={async () => {
-                          await exportPythonRubricsToExcel(filteredStudents, courses);
-                          setExportSuccessMessage(`Exported the Python rubric for ${filteredStudents.length} filtered student records.`);
+                          const instructorId = currentUser?.uid || '';
+                          const instructorEmail = (currentInstructorEmail || currentUser?.email || '').trim().toLowerCase();
+                          const pythonStudents = filteredStudents.filter(student => {
+                            if (!(student.enrolledCourses || []).some(course => course.courseId === 'python-programming')) return false;
+                            if (!isInstructor) return true;
+
+                            const pythonAssignments = (student.courseInstructorAssignments || [])
+                              .filter(assignment => assignment.courseId === 'python-programming')
+                              .sort((first, second) => new Date(second.assignedAt || 0).getTime() - new Date(first.assignedAt || 0).getTime());
+                            if (pythonAssignments.length > 0) {
+                              const latest = pythonAssignments[0];
+                              return latest.instructorId === instructorId || latest.instructorEmail?.trim().toLowerCase() === instructorEmail;
+                            }
+
+                            const pythonCourse = courses.find(course => course.id === 'python-programming');
+                            return (pythonCourse?.assignedInstructors || []).some(instructor =>
+                              instructor.uid === instructorId || instructor.email.trim().toLowerCase() === instructorEmail
+                            );
+                          });
+                          await exportPythonRubricsToExcel(pythonStudents, courses, undefined, students);
+                          setExportSuccessMessage(`Exported the Python rubric for ${pythonStudents.length} assigned student records.`);
                           setTimeout(() => setExportSuccessMessage(null), 4000);
                         }}
-                        disabled={filteredStudents.length === 0}
+                        disabled={filteredStudents.length === 0 || (isInstructor && !assignedCourseIds.includes('python-programming'))}
                         title="Export the separate Python Units 3-5 rubric workbook"
                         className="px-3 py-1.5 border border-blue-300 hover:bg-blue-50 text-blue-700 text-xs font-bold rounded-lg flex items-center gap-1.5 cursor-pointer"
                       >
@@ -4067,10 +4090,10 @@ solve()`
                                       </div>
                                     )}
 
-                                    {canViewInternalMarks && (
+                                    {canViewPythonRubric && (
                                       <div className="mt-3 border-t border-slate-200 pt-2 space-y-1.5">
                                         <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Internal Marks</div>
-                                        {(student.enrolledCourses || []).slice(0, 3).map((cp) => {
+                                        {(student.enrolledCourses || []).filter(cp => canViewInternalMarks || cp.courseId === 'python-programming').slice(0, 3).map((cp) => {
                                           const fullCourse = courses.find(c => c.id === cp.courseId);
                                           const assessment = computeInternalAssessment(student, cp.courseId, fullCourse);
                                           return (
@@ -4422,7 +4445,7 @@ solve()`
                         <div className="bg-white border border-slate-200 rounded-xl p-3"><div className="text-[10px] uppercase font-bold text-slate-500">Units 5-7</div><div className="text-xl font-black text-slate-900 mt-1">{assessment.pythonRubric?.unit5To7Score || 0}<span className="text-xs text-slate-400">/20</span></div></div>
                         <div className="bg-white border border-slate-200 rounded-xl p-3"><div className="text-[10px] uppercase font-bold text-slate-500">Accuracy ({assessment.pythonRubric?.classLabel || 'Cohort'})</div><div className="text-xl font-black text-emerald-700 mt-1">{assessment.pythonRubric?.accuracyScore || 0}<span className="text-xs text-slate-400">/20</span></div></div>
                         <div className="bg-white border border-slate-200 rounded-xl p-3"><div className="text-[10px] uppercase font-bold text-slate-500">Execution Time</div><div className="text-xl font-black text-cyan-700 mt-1">{assessment.pythonRubric?.executionTimeScore || 0}<span className="text-xs text-slate-400">/10</span></div></div>
-                        <div className="bg-white border border-slate-200 rounded-xl p-3"><div className="text-[10px] uppercase font-bold text-slate-500">Deadline</div><div className="text-xl font-black text-bitwise-700 mt-1">{assessment.pythonRubric?.deadlineScore || 5}<span className="text-xs text-slate-400">/5</span></div></div>
+                        <div className="bg-white border border-slate-200 rounded-xl p-3"><div className="text-[10px] uppercase font-bold text-slate-500">Deadline</div><div className="text-xl font-black text-bitwise-700 mt-1">{assessment.pythonRubric?.deadlineScore ?? 5}<span className="text-xs text-slate-400">/5</span></div></div>
                         <div className="bg-white border border-slate-200 rounded-xl p-3 sm:col-span-3"><div className="text-[10px] uppercase font-bold text-slate-500">Final Internal</div><div className="text-xl font-black text-bitwise-700 mt-1">{assessment.totalInternalMarks}<span className="text-xs text-slate-400">/100</span></div></div>
                       </div>
                     ) : (
@@ -4470,7 +4493,7 @@ solve()`
                     <div className="bg-cyan-50 border border-cyan-200 rounded-xl p-3 text-[11px] text-cyan-900">
                       <i className="fa-solid fa-circle-info mr-1.5"></i>
                       {assessmentBreakdown.courseId === 'python-programming'
-                        ? `Final score = Units 3-13 (${assessment.pythonRubric?.unit3To13Score || 0}) + Units 4-7 (${assessment.pythonRubric?.unit4To7Score || 0}) + Units 5-7 (${assessment.pythonRubric?.unit5To7Score || 0}) + Accuracy (${assessment.pythonRubric?.accuracyScore || 0}) + Execution Time (${assessment.pythonRubric?.executionTimeScore || 0}) + Deadline (${assessment.pythonRubric?.deadlineScore || 5}).`
+                        ? `Final score = Units 3-13 (${assessment.pythonRubric?.unit3To13Score || 0}) + Units 4-7 (${assessment.pythonRubric?.unit4To7Score || 0}) + Units 5-7 (${assessment.pythonRubric?.unit5To7Score || 0}) + Accuracy (${assessment.pythonRubric?.accuracyScore || 0}) + Execution Time (${assessment.pythonRubric?.executionTimeScore || 0}) + Deadline (${assessment.pythonRubric?.deadlineScore ?? 5}).`
                         : `Final score = Learning (${assessment.learningScore}) + Coding Tests (${assessment.codingTest1Marks + assessment.codingTest2Marks}) + Efficiency (${assessment.efficiencyScore}), then the ${assessment.deadlinePenaltyPercent}% deadline penalty is applied.`}
                     </div>
                   </div>
@@ -4835,7 +4858,7 @@ solve()`
 
                             </div>
 
-                            {canViewInternalMarks && (
+                            {(canViewInternalMarks || (canViewPythonRubric && cp.courseId === 'python-programming')) && (
                               <div className="mt-3 rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-3">
                                 <div className="flex items-center justify-between">
                                   <span className="text-[11px] font-bold uppercase tracking-wider text-slate-600">Internal Marks</span>
@@ -4855,7 +4878,7 @@ solve()`
                                         <div className="bg-white border border-slate-200 rounded-lg p-2"><div className="text-slate-500">Units 5-7</div><div className="mt-1 font-bold text-slate-900">{rubric?.unit5To7Score || 0}/20</div></div>
                                         <div className="bg-white border border-slate-200 rounded-lg p-2"><div className="text-slate-500">Accuracy ({rubric?.classLabel || 'Cohort'}) · Strength {rubric?.classStrength || 0}</div><div className="mt-1 font-bold text-slate-900">{rubric?.accuracyScore || 0}/20</div></div>
                                         <div className="bg-white border border-slate-200 rounded-lg p-2"><div className="text-slate-500">Execution Time</div><div className="mt-1 font-bold text-slate-900">{rubric?.executionTimeScore || 0}/10</div></div>
-                                        <div className="bg-white border border-slate-200 rounded-lg p-2"><div className="text-slate-500">Deadline</div><div className="mt-1 font-bold text-slate-900">{rubric?.deadlineScore || 5}/5</div></div>
+                                        <div className="bg-white border border-slate-200 rounded-lg p-2"><div className="text-slate-500">Deadline</div><div className="mt-1 font-bold text-slate-900">{rubric?.deadlineScore ?? 5}/5</div></div>
                                       </div>
                                     );
                                   })()

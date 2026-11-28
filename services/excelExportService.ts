@@ -64,6 +64,7 @@ const getCalculatedInternalAssessment = (
     };
     const unit4To7Score = challengeScale20(countCompleted(unit4Problems), unit4Problems.length);
     const unit5To7Score = challengeScale20(countCompleted(unit5Problems), unit5Problems.length);
+    const completedUnit3To5Count = countCompleted(unit3Problems) + countCompleted(unit4Problems) + countCompleted(unit5Problems);
 
     const normalizeIdentity = (value?: string) => (value || '').trim().toLowerCase();
     const classStrength = allStudents.filter(candidate => {
@@ -108,7 +109,8 @@ const getCalculatedInternalAssessment = (
     const scaledRankLimit = (limit: number) => effectiveStrength >= 60
       ? limit
       : Math.max(1, Math.ceil(limit * effectiveStrength / 60));
-    const accuracyScore = accuracyRank <= scaledRankLimit(5) ? 20
+    const accuracyScore = completedUnit3To5Count === 0 ? 0
+      : accuracyRank <= scaledRankLimit(5) ? 20
       : accuracyRank <= scaledRankLimit(10) ? 18
       : accuracyRank <= scaledRankLimit(15) ? 17
       : accuracyRank <= scaledRankLimit(20) ? 15
@@ -149,7 +151,8 @@ const getCalculatedInternalAssessment = (
     });
     const executionIndex = executionSorted.findIndex(candidate => candidate.uid === student.uid);
     const executionRank = executionIndex >= 0 ? executionIndex + 1 : effectiveStrength;
-    const executionTimeScore = executionRank <= scaledRankLimit(5) ? 10
+    const executionTimeScore = completedUnit3To5Count === 0 ? 0
+      : executionRank <= scaledRankLimit(5) ? 10
       : executionRank <= scaledRankLimit(10) ? 8
       : executionRank <= scaledRankLimit(15) ? 7
       : executionRank <= scaledRankLimit(20) ? 6
@@ -162,7 +165,7 @@ const getCalculatedInternalAssessment = (
       : executionRank <= scaledRankLimit(55) ? 1
       : 1;
 
-    const deadlineScore = 5;
+    const deadlineScore = completedUnit3To5Count === 0 ? 0 : 5;
     const totalInternalMarks = Math.max(0, Math.min(100,
       unit3To13Score + unit4To7Score + unit5To7Score + accuracyScore + executionTimeScore + deadlineScore
     ));
@@ -645,7 +648,7 @@ export const exportStudentsToExcel = (
     <Cell ss:StyleID="DataCellCenter"><Data ss:Type="Number">${rubric?.unit4To7Score || 0}</Data></Cell>
     <Cell ss:StyleID="DataCellCenter"><Data ss:Type="Number">${rubric?.unit5Solved || 0}</Data></Cell>
     <Cell ss:StyleID="DataCellCenter"><Data ss:Type="Number">${rubric?.unit5To7Score || 0}</Data></Cell>
-    <Cell ss:StyleID="DataCellCenter"><Data ss:Type="Number">${rubric?.deadlineScore || 5}</Data></Cell>
+    <Cell ss:StyleID="DataCellCenter"><Data ss:Type="Number">${rubric?.deadlineScore ?? 5}</Data></Cell>
     <Cell ss:StyleID="DataCellCenter"><Data ss:Type="Number">${rubric?.accuracyScore || 0}</Data></Cell>
     <Cell ss:StyleID="DataCellCenter"><Data ss:Type="Number">${rubric?.executionTimeScore || 0}</Data></Cell>
     <Cell ss:StyleID="BadgeBlue"><Data ss:Type="Number">${assessment.totalInternalMarks}</Data></Cell>
@@ -1068,14 +1071,15 @@ export const exportInstructorProgressToExcel = (
 export const exportPythonRubricsToExcel = (
   students: StudentOverview[],
   catalogCourses: Course[],
-  filename: string = `Python_Internal_Rubrics_${new Date().toISOString().split('T')[0]}.xlsx`
+  filename: string = `Python_Internal_Rubrics_${new Date().toISOString().split('T')[0]}.xlsx`,
+  allStudents: StudentOverview[] = students
 ): Promise<void> => {
   const pythonCourse = catalogCourses.find(course => course.id === 'python-programming');
   if (!pythonCourse) return Promise.resolve();
 
   const rows = students.flatMap(student => {
     if (!(student.enrolledCourses || []).some(course => course.courseId === 'python-programming')) return [];
-    const assessment = getCalculatedInternalAssessment(student, 'python-programming', pythonCourse, students);
+    const assessment = getCalculatedInternalAssessment(student, 'python-programming', pythonCourse, allStudents);
     const rubric = assessment.pythonRubric;
     return [{
       regNo: student.regNo || '', name: student.displayName || '',
@@ -1084,7 +1088,7 @@ export const exportPythonRubricsToExcel = (
       unit3Solved: rubric?.unit3Solved || 0, unit3Marks: rubric?.unit3To13Score || 0,
       unit4Solved: rubric?.unit4Solved || 0, unit4Marks: rubric?.unit4To7Score || 0,
       unit5Solved: rubric?.unit5Solved || 0, unit5Marks: rubric?.unit5To7Score || 0,
-      deadline: rubric?.deadlineScore || 5, accuracy: rubric?.accuracyScore || 0,
+      deadline: rubric?.deadlineScore ?? 5, accuracy: rubric?.accuracyScore || 0,
       executionTime: rubric?.executionTimeScore || 0, total: assessment.totalInternalMarks
     }];
   });
